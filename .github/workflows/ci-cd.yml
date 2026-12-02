@@ -31,9 +31,25 @@ jobs:
         run: |
           python src/donnees.py
           python -m src.entrainer
-      # TODO (B1) : ajouter deux étapes
-      #   - « Porte de qualité du modèle » : python src/porte_qualite.py
-      #   - « Tests automatisés » : pytest avec un rapport JUnit
+
+      # B1 — la porte de qualité arrête le job (code de sortie ≠ 0)
+      # si les métriques du modèle sont sous le seuil : le modèle
+      # n'est alors ni testé ni déposé comme artefact.
+      - name: Porte de qualité du modèle
+        run: python src/porte_qualite.py
+
+      - name: Tests automatisés
+        run: pytest -v --junitxml=rapport-tests.xml
+
+      # Facultatif : conserver le rapport JUnit même si les tests échouent
+      - name: Rapport de tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapport-tests
+          path: rapport-tests.xml
+          if-no-files-found: ignore
+
       - uses: actions/upload-artifact@v4
         with:
           name: modele
@@ -74,10 +90,33 @@ jobs:
           build-args: VERSION_APP=${{ github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      # TODO (B2) : test de fumée
-      #   - lancer le conteneur churn-api:test en arrière-plan sur le port 8000
-      #   - attendre que /sante réponde (20 essais max), puis appeler /predire avec curl -f
-      #   - supprimer le conteneur
+
+      # B2 — si l'API ne démarre pas ou si /predire renvoie une erreur,
+      # l'étape échoue et la publication sur GHCR n'a pas lieu.
+      - name: Test de fumée
+        run: |
+          docker run -d --name fumee -p 8000:8000 churn-api:test
+          # Toujours afficher les logs et supprimer le conteneur, même en cas d'échec
+          trap 'docker logs fumee || true; docker rm -f fumee || true' EXIT
+
+          for i in $(seq 1 20); do
+            curl -fs localhost:8000/sante && break
+            sleep 1
+          done
+          curl -fsS localhost:8000/sante   # échoue explicitement si l'API n'a jamais répondu
+
+          # Abonné valide selon le schéma Pydantic Abonne (src/api.py)
+          curl -fsS -X POST localhost:8000/predire \
+            -H "Content-Type: application/json" \
+            -d '{
+                  "anciennete_mois": 24,
+                  "recharge_mensuelle_fcfa": 8000,
+                  "appels_service_client": 1,
+                  "jours_inactifs": 5,
+                  "data_go_mois": 4.5,
+                  "nb_offres_souscrites": 2
+                }'
+
       - name: Publication sur GHCR
         uses: docker/build-push-action@v6
         with:
